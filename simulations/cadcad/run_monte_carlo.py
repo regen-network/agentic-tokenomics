@@ -10,6 +10,8 @@ Usage:
 """
 
 import argparse
+import contextlib
+import io
 import sys
 import os
 
@@ -18,39 +20,31 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from model.config import build_config
 from model.params import baseline_params
+from run_baseline import run_simulation
 
 
 def run_monte_carlo(N=1000, T=260, seed=42):
     """
     Execute N Monte Carlo runs of the baseline simulation.
 
-    Each run uses a different random seed derived from the base seed.
+    Run i is seeded with seed + i - 1, so run 1 matches run_baseline.py.
+    Runs execute one at a time: cadCAD's N > 1 mode forks a process per run,
+    and each fork inherits the same NumPy random state.
     Returns a DataFrame with all runs concatenated, distinguished by 'run' column.
     """
-    from cadCAD.engine import ExecutionMode, ExecutionContext, Executor
-
     print(f"Running {N} Monte Carlo simulations ({T} epochs each)...")
 
-    # Build config with N runs
-    np.random.seed(seed)
-    exp = build_config(T=T, N=N)
+    frames = []
+    for i in range(N):
+        # cadCAD prints a banner and progress bars for every execution
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            run_df = run_simulation(T=T, seed=seed + i)
+        run_df['run'] = i + 1
+        frames.append(run_df)
 
-    exec_context = ExecutionContext(context=ExecutionMode().local_mode)
-    simulation = Executor(exec_context=exec_context, configs=exp.configs)
-    raw_system_events, _, _ = simulation.execute()
-
-    df = pd.DataFrame(raw_system_events)
-
-    # Keep only the final substep per timestep per run
-    if 'substep' in df.columns:
-        df = df.groupby(['run', 'timestep']).last().reset_index()
-    elif len(df) > 0:
-        group_cols = ['run', 'timestep'] if 'run' in df.columns else ['timestep']
-        counts = df.groupby(group_cols).size()
-        if counts.max() > 1:
-            df = df.groupby(group_cols).last().reset_index()
+    df = pd.concat(frames, ignore_index=True)
 
     print(f"  Completed. Total records: {len(df)}")
     return df
@@ -152,7 +146,8 @@ def evaluate_mc_success_criteria(df):
     zero_pool_runs = 0
     for run_id in terminal['run'].unique() if 'run' in terminal.columns else [0]:
         run_df = df[df['run'] == run_id] if 'run' in df.columns else df
-        if (run_df['activity_pool'] <= 0).any():
+        # Timestep 0 is the initial state, before any fees
+        if (run_df[run_df['timestep'] > 0]['activity_pool'] <= 0).any():
             zero_pool_runs += 1
     results['reward_pool_always_positive'] = 1.0 - zero_pool_runs / max(n_runs, 1)
 
