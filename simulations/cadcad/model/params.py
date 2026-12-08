@@ -67,7 +67,6 @@ baseline_params = {
     # === Exogenous / Market Parameters ===
     'initial_weekly_volume_usd': 500_000.0,
     'volume_growth_rate': 0.005,            # 0.5% weekly growth
-    'avg_credit_value_usd': 2_500.0,        # Average transaction value
     'credit_value_sigma': 0.8,              # Lognormal sigma for credit values
     'issuance_intensity': 2.5,              # Issuances per issuer per period
     'trade_intensity': 2.0,                 # Trades per buyer per period

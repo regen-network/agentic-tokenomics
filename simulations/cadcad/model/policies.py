@@ -10,10 +10,39 @@ before state update functions each epoch.
 
 import numpy as np
 
+from .state_variables import initial_state
+
 
 # ---------------------------------------------------------------------------
 # P1: Credit Market Activity
 # ---------------------------------------------------------------------------
+
+# Mean transaction value of each type, relative to a trade.
+VALUE_RATIO = {'issuance': 2.0, 'trade': 1.0, 'retirement': 0.8, 'transfer': 0.5}
+
+
+def _transaction_counts(params, num_issuers, num_buyers, num_retirees):
+    """Legitimate transactions per period for a given agent population."""
+    return {
+        'issuance': max(1, int(num_issuers * params['issuance_intensity'])),
+        'trade': max(1, int(num_buyers * params['trade_intensity'])),
+        'retirement': max(1, int(num_retirees * params['retirement_intensity'])),
+        'transfer': max(1, int((num_issuers + num_buyers) * params['transfer_intensity'])),
+    }
+
+
+def _mean_trade_value(params):
+    """
+    Mean trade value (USD) at which the initial population produces
+    `initial_weekly_volume_usd` of expected volume in a period.
+    """
+    counts = _transaction_counts(
+        params, initial_state['num_issuers'], initial_state['num_buyers'],
+        initial_state['num_retirees'],
+    )
+    trade_equivalents = sum(counts[k] * VALUE_RATIO[k] for k in counts)
+    return params['initial_weekly_volume_usd'] / trade_equivalents
+
 
 def p_credit_market(params, substep, state_history, prev_state):
     """
@@ -22,7 +51,8 @@ def p_credit_market(params, substep, state_history, prev_state):
     Volume is driven by:
     - Number of active agents (issuers, buyers, retirees)
     - Per-agent transaction intensity
-    - Average transaction value (lognormal distribution)
+    - Transaction value (lognormal), sized so the initial population averages
+      initial_weekly_volume_usd
     - Trend growth (volume_growth_rate per period)
     """
     timestep = prev_state['timestep']
@@ -33,39 +63,41 @@ def p_credit_market(params, substep, state_history, prev_state):
     num_wash_traders = prev_state['num_wash_traders']
 
     # Legitimate transaction counts
-    issuance_count = max(1, int(num_issuers * params['issuance_intensity']))
-    trade_count = max(1, int(num_buyers * params['trade_intensity']))
-    retirement_count = max(1, int(num_retirees * params['retirement_intensity']))
-    transfer_count = max(1, int((num_issuers + num_buyers) * params['transfer_intensity']))
+    counts = _transaction_counts(params, num_issuers, num_buyers, num_retirees)
+    issuance_count = counts['issuance']
+    trade_count = counts['trade']
+    retirement_count = counts['retirement']
+    transfer_count = counts['transfer']
 
     # Wash trading (adversarial)
     wash_trade_count = int(num_wash_traders * params['wash_trade_intensity'])
 
-    avg_value = params['avg_credit_value_usd']
     sigma = params['credit_value_sigma']
+    # A lognormal with log-mean ln(m) averages m * exp(sigma^2 / 2)
+    median_value = _mean_trade_value(params) * np.exp(-sigma ** 2 / 2)
 
     # Apply volume growth trend
     growth_factor = (1.0 + params['volume_growth_rate']) ** timestep
-    scaled_avg = avg_value * growth_factor
+    scaled_avg = median_value * growth_factor
 
     # Transaction values from lognormal distribution
     issuance_value = float(np.sum(np.random.lognormal(
-        mean=np.log(max(scaled_avg * 2, 1)), sigma=sigma, size=issuance_count
+        mean=np.log(max(scaled_avg * VALUE_RATIO['issuance'], 1e-9)), sigma=sigma, size=issuance_count
     )))
     trade_value = float(np.sum(np.random.lognormal(
-        mean=np.log(max(scaled_avg, 1)), sigma=sigma, size=trade_count
+        mean=np.log(max(scaled_avg * VALUE_RATIO['trade'], 1e-9)), sigma=sigma, size=trade_count
     )))
     retirement_value = float(np.sum(np.random.lognormal(
-        mean=np.log(max(scaled_avg * 0.8, 1)), sigma=sigma, size=retirement_count
+        mean=np.log(max(scaled_avg * VALUE_RATIO['retirement'], 1e-9)), sigma=sigma, size=retirement_count
     )))
     transfer_value = float(np.sum(np.random.lognormal(
-        mean=np.log(max(scaled_avg * 0.5, 1)), sigma=sigma, size=transfer_count
+        mean=np.log(max(scaled_avg * VALUE_RATIO['transfer'], 1e-9)), sigma=sigma, size=transfer_count
     )))
 
     # Wash trading volume
     if wash_trade_count > 0:
         wash_value = float(np.sum(np.random.lognormal(
-            mean=np.log(max(scaled_avg * 0.3, 1)), sigma=sigma,
+            mean=np.log(max(scaled_avg * 0.3, 1e-9)), sigma=sigma,
             size=max(1, wash_trade_count)
         )))
     else:
